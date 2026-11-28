@@ -9,6 +9,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 import faiss
 import json
 from pathlib import Path
+from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
 # class BM25Retriever:
 #     """
@@ -167,3 +168,73 @@ def search_similar_chunks(
         })
 
     return results
+
+#=====================================================================================================================
+# Person 3: LLM Reader & RAG Pipeline
+#=====================================================================================================================
+
+
+class LLMReader:
+    """Generates answers from retrieved context chunks using a pretrained Seq2Seq LLM."""
+
+    def __init__(self, model_name: str, max_new_tokens: int = 256, max_input_tokens: int = 1024):
+        self.model_name = model_name
+        self.max_new_tokens = max_new_tokens
+        self.max_input_tokens = max_input_tokens
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        self.model = AutoModelForSeq2SeqLM.from_pretrained(model_name)
+
+    def generate(self, prompt: str) -> str:
+        inputs = self.tokenizer(
+            prompt,
+            return_tensors="pt",
+            truncation=True,
+            max_length=self.max_input_tokens
+        )
+        outputs = self.model.generate(
+            **inputs,
+            max_new_tokens=self.max_new_tokens,
+            do_sample=False
+        )
+        return self.tokenizer.decode(outputs[0], skip_special_tokens=True)
+
+
+class RAGPipeline:
+    """End-to-end RAG pipeline combining FAISS retrieval and LLM answer generation."""
+
+    def __init__(self, index, chunks: list, embedder, reader: LLMReader, prompt_template: str, top_k: int = 5):
+        self.index = index
+        self.chunks = chunks
+        self.embedder = embedder
+        self.reader = reader
+        self.prompt_template = prompt_template
+        self.top_k = top_k
+
+    def retrieve(self, query: str, top_k: int = None) -> list[dict]:
+        k = top_k if top_k is not None else self.top_k
+        return search_similar_chunks(
+            query=query,
+            index=self.index,
+            chunks=self.chunks,
+            model=self.embedder,
+            top_k=k
+        )
+
+    def answer(self, query: str, top_k: int = None) -> dict:
+        retrieved = self.retrieve(query, top_k=top_k)
+
+        context_parts = []
+        for item in retrieved:
+            chunk = item["chunk"]
+            text = chunk["text"] if isinstance(chunk, dict) else str(chunk)
+            context_parts.append(text)
+
+        context = "\n\n".join(context_parts)
+        prompt = self.prompt_template.format(context=context, question=query)
+        response = self.reader.generate(prompt)
+
+        return {
+            "question": query,
+            "answer": response,
+            "retrieved_chunks": retrieved
+        }
