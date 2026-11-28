@@ -42,4 +42,22 @@ vector_search:
   index_type: IndexFlatIP
   top_k: 5
 
-# === Person 3:
+# === Person 3: RAG pipeline, LLM reader, experiment tracking ===
+llm:
+  model_name: google/flan-t5-base
+  max_new_tokens: 256
+  max_input_tokens: 1024
+
+rag:
+  prompt_template: |
+    Answer the question based ONLY on the provided context. If the answer cannot be found in the context, reply "I don't know based on the provided text."
+
+    Context:
+    {context}
+
+    Question: {question}
+    Answer:
+
+mlflow:
+  experiment_name: rag-aud-pipeline
+  tracking_uri: sqlite:///mlflow.db
