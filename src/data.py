@@ -1,11 +1,13 @@
 # Responsible for reading raw document files from data/raw/ and performing initial text cleaning.
 
+from __future__ import annotations
 import json
 import re
 import unicodedata
 from pathlib import Path
 import pymupdf
 import yaml
+from typing import Any
 
 RUNNING_HEADER = re.compile(
     r"^(?:(?P<left>\d+)\s+)?(?P<num>\d+(?:\.\d+)?)\s*•\s*(?P<title>.+?)(?:\s+(?P<right>\d+))?$"
@@ -184,3 +186,77 @@ def get_processed_corpus(cfg: dict, variant: str | None = None) -> list[dict]:
     out_dir = variant_dir(cfg, variant)
     save_jsonl(corpus, out_dir / "corpus.jsonl")
     return corpus
+
+def load_json(path: str | Path) -> Any:
+    """Read a JSON file."""
+    file_path = Path(path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"JSON file not found: {file_path}")
+    with open(file_path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_eval_samples(eval_path: str | Path) -> list[dict[str, Any]]:
+    """Flatten eval_dataset_ch2_3.json into a normalized list of evaluation samples."""
+    data = load_json(eval_path)
+    samples: list[dict[str, Any]] = []
+
+    for ch_block in data.get("chapters", []):
+        chapter_num = ch_block.get("chapter")
+        chapter_title = ch_block.get("title", "")
+
+        for q in ch_block.get("review_questions", []):
+            gt = (q.get("ground_truth") or "").strip()
+            gt_clean = re.sub(r"^[A-Da-d][.)]\s*", "", gt).strip()
+            question_text = (q.get("question") or "").strip()
+            samples.append(
+                {
+                    "id": q.get("id"),
+                    "chapter": chapter_num,
+                    "chapter_title": chapter_title,
+                    "source_bucket": "review_questions",
+                    "q_type": q.get("type", "unknown"),
+                    "query": question_text,
+                    "options": q.get("options", []),
+                    "ground_truth": gt,
+                    "gold_text": gt_clean if gt_clean else question_text,
+                    "has_gold": bool(gt_clean),
+                }
+            )
+
+        for q in ch_block.get("critical_thinking_questions", []):
+            question_text = (q.get("question") or "").strip()
+            samples.append(
+                {
+                    "id": q.get("id"),
+                    "chapter": chapter_num,
+                    "chapter_title": chapter_title,
+                    "source_bucket": "critical_thinking_questions",
+                    "q_type": "critical_thinking",
+                    "query": question_text,
+                    "options": [],
+                    "ground_truth": "",
+                    "gold_text": question_text,
+                    "has_gold": False,
+                }
+            )
+
+        for idx, kt in enumerate(ch_block.get("key_terms", []), start=1):
+            term = (kt.get("term") or "").strip()
+            definition = (kt.get("definition") or "").strip()
+            samples.append(
+                {
+                    "id": kt.get("id") or f"ch{chapter_num}_kt{idx}",
+                    "chapter": chapter_num,
+                    "chapter_title": chapter_title,
+                    "source_bucket": "key_terms",
+                    "q_type": "definition",
+                    "query": f"What is {term}?",
+                    "term": term,
+                    "ground_truth": definition,
+                    "gold_text": definition,
+                    "has_gold": bool(definition),
+                }
+            )
+
+    return samples

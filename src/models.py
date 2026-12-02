@@ -1,5 +1,7 @@
 # Manages the vector database (FAISS) for similarity search and interfaces with the LLM reader to generate answers based on retrieved contexts.
 
+from __future__ import annotations
+
 import re
 
 import numpy as np
@@ -9,6 +11,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 import faiss
 import json
 from pathlib import Path
+from typing import Any
 
 # class BM25Retriever:
 #     """
@@ -167,3 +170,67 @@ def search_similar_chunks(
         })
 
     return results
+
+def explain_bm25_query(retriever: BM25Retriever, query: str, chunk_idx: int, chunks: list[dict[str, Any]] | None = None, top_terms: int = 8) -> dict[str, Any]:
+    """Explain the contribution of individual query tokens to the BM25 score for a given chunk."""
+    source_chunks = chunks if chunks is not None else retriever.corpus
+    if chunk_idx < 0 or chunk_idx >= len(source_chunks):
+        raise IndexError(f"chunk_idx={chunk_idx} out of range [0, {len(source_chunks) - 1}]")
+
+    bm25 = retriever.bm25
+    chunk = source_chunks[chunk_idx]
+    doc_tokens = tokenize(chunk.get("text", ""))
+    query_tokens = tokenize(query)
+
+    doc_len = len(doc_tokens)
+    avgdl = float(bm25.avgdl) if getattr(bm25, "avgdl", 0.0) > 0 else 1.0
+    k1 = float(getattr(bm25, "k1", 1.5))
+    b = float(getattr(bm25, "b", 0.75))
+
+    tf_counter: dict[str, int] = {}
+    for tok in doc_tokens:
+        tf_counter[tok] = tf_counter.get(tok, 0) + 1
+
+    token_breakdowns: list[dict[str, Any]] = []
+    explained_score = 0.0
+
+    for tok in dict.fromkeys(query_tokens):
+        q_tf = query_tokens.count(tok)
+        tf = tf_counter.get(tok, 0)
+        idf = float(bm25.idf.get(tok, 0.0))
+        if tf > 0 and idf > 0:
+            denom = tf + k1 * (1.0 - b + b*(doc_len/avgdl))
+            contrib = idf * ((tf*(k1+1.0))/denom) * q_tf
+        else:
+            contrib = 0.0
+
+        explained_score += contrib
+        token_breakdowns.append(
+            {
+                "token": tok,
+                "query_tf": q_tf,
+                "tf_in_chunk": tf,
+                "idf": round(idf, 4),
+                "score": round(float(contrib), 4),
+            }
+        )
+
+    token_breakdowns.sort(key=lambda item: item["score"], reverse=True)
+    actual_score = float(bm25.get_scores(query_tokens)[chunk_idx]) if query_tokens else 0.0
+
+    return {
+        "query": query,
+        "query_tokens": query_tokens,
+        "chunk_idx": chunk_idx,
+        "chunk_id": chunk.get("chunk_id", chunk_idx),
+        "chapter": chunk.get("chapter"),
+        "section": chunk.get("section"),
+        "pages": (chunk.get("pdf_page_start"), chunk.get("pdf_page_end")),
+        "doc_len": doc_len,
+        "avgdl": round(avgdl, 2),
+        "explained_score": round(float(explained_score), 4),
+        "bm25_score": round(actual_score, 4),
+        "top_contributing_tokens": token_breakdowns[:top_terms],
+        "token_breakdowns": token_breakdowns,
+        "text_preview": (chunk.get("text") or "")[:240].replace("\n", " "),
+    }
